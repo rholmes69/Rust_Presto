@@ -1,0 +1,53 @@
+//! Persistent app settings (Copilot models, Ollama host, OpenRouter key), stored as
+//! JSON in the user's config folder: `%APPDATA%\puppeteer\settings.json` on Windows.
+//! The OpenRouter key lives only here, never in scene files or the repository.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub ollama_host: String,
+    /// Builder model; empty = pick the best installed one. `openrouter:` prefix = cloud.
+    pub model: String,
+    /// Vision model for pictures; empty = pick automatically.
+    pub vision_model: String,
+    pub openrouter_key: String,
+    /// Cloud models the user picked, shown in the model menu.
+    pub remote_models: Vec<String>,
+    pub copilot_open: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            ollama_host: "http://127.0.0.1:11434".into(),
+            model: String::new(),
+            vision_model: String::new(),
+            openrouter_key: String::new(),
+            remote_models: vec!["openrouter:anthropic/claude-haiku-4.5".into()],
+            copilot_open: true,
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("puppeteer").join("settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let p = path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(s) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(p, s);
+        }
+    }
+}
