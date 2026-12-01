@@ -252,6 +252,131 @@ impl Character {
     }
 }
 
+/// The opposite side's bone name: Arm.L <-> Arm.R, Left <-> Right, _l <-> _r.
+pub fn mirror_name(name: &str) -> Option<String> {
+    for (a, b) in [(".L", ".R"), (".l", ".r"), ("_L", "_R"), ("_l", "_r"), ("Left", "Right"), ("left", "right")] {
+        if let Some(stem) = name.strip_suffix(a) {
+            return Some(format!("{stem}{b}"));
+        }
+        if let Some(stem) = name.strip_suffix(b) {
+            return Some(format!("{stem}{a}"));
+        }
+        if name.contains(a) {
+            return Some(name.replacen(a, b, 1));
+        }
+        if name.contains(b) {
+            return Some(name.replacen(b, a, 1));
+        }
+    }
+    None
+}
+
+/// A pose seen in a mirror across the character's middle (X = 0): left and right swap.
+fn mirror_values(p: [f32; 9]) -> [f32; 9] {
+    [-p[0], p[1], p[2], p[3], -p[4], -p[5], p[6], p[7], p[8]]
+}
+
+impl Character {
+    /// Copy of every bone's current pose, by name (for copy/paste).
+    pub fn pose_snapshot(&self) -> Vec<(String, [f32; 9])> {
+        self.bones.iter().map(|b| (b.name.clone(), b.pose)).collect()
+    }
+
+    /// Paste a pose snapshot onto bones with the same names. Returns how many bones changed.
+    pub fn paste_pose(&mut self, pose: &[(String, [f32; 9])]) -> usize {
+        let mut n = 0;
+        for (name, p) in pose {
+            if let Some(i) = self.find(name) {
+                self.bones[i].pose = *p;
+                self.bones[i].clamp_rotation();
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Swap the left and right sides of the current pose (a turn to the left becomes a turn to the right).
+    pub fn mirror_pose(&mut self) {
+        let old: Vec<[f32; 9]> = self.bones.iter().map(|b| b.pose).collect();
+        for i in 0..self.bones.len() {
+            let src = mirror_name(&self.bones[i].name).and_then(|n| self.find(&n)).unwrap_or(i);
+            self.bones[i].pose = mirror_values(old[src]);
+            self.bones[i].clamp_rotation();
+        }
+    }
+
+    /// Move every key of `bone` on frame `from` to frame `to` (refused where a key already exists).
+    pub fn move_keys(&mut self, bone: usize, from: f32, to: f32) -> bool {
+        let Some(b) = self.bones.get_mut(bone) else { return false };
+        if (from - to).abs() < 0.01 {
+            return true;
+        }
+        if b.curves.iter().any(|c| c.key_at(from).is_some() && c.key_at(to).is_some()) {
+            return false;
+        }
+        for c in &mut b.curves {
+            if let Some(i) = c.key_at(from) {
+                let v = c.keys[i].value;
+                c.move_key(i, to, v);
+            }
+        }
+        true
+    }
+
+    pub fn delete_keys(&mut self, bone: usize, frame: f32) {
+        if let Some(b) = self.bones.get_mut(bone) {
+            for c in &mut b.curves {
+                c.remove_key_at(frame);
+            }
+        }
+    }
+
+    /// Key every animated channel of `bone` on `frame` with the value of its previous key (a hold).
+    pub fn hold(&mut self, bone: usize, frame: f32) -> usize {
+        let Some(b) = self.bones.get_mut(bone) else { return 0 };
+        let mut n = 0;
+        for c in &mut b.curves {
+            if let Some(prev) = c.keys.iter().rev().find(|k| k.frame < frame - 0.01).map(|k| k.value) {
+                c.set_key(frame, prev);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Stretch (factor > 1) or squeeze the keys `keys` (bone, frame) around frame `pivot`.
+    /// Keys are processed so they never pass over each other. Returns the new (bone, frame) list.
+    pub fn scale_keys(&mut self, keys: &[(usize, f32)], pivot: f32, factor: f32) -> Vec<(usize, f32)> {
+        let mut order: Vec<(usize, f32)> = keys.to_vec();
+        // move the keys furthest out first when stretching, nearest first when squeezing
+        order.sort_by(|a, b| {
+            let (da, db) = ((a.1 - pivot).abs(), (b.1 - pivot).abs());
+            if factor >= 1.0 { db.total_cmp(&da) } else { da.total_cmp(&db) }
+        });
+        let mut out = vec![];
+        for (bone, f) in order {
+            let to = (pivot + (f - pivot) * factor).round();
+            if self.move_keys(bone, f, to) {
+                out.push((bone, to));
+            } else {
+                out.push((bone, f));
+            }
+        }
+        out
+    }
+
+    /// Turn looping on or off for every animated curve of the given bones.
+    pub fn set_cycle(&mut self, bones: &[usize], on: bool) {
+        for &i in bones {
+            if let Some(b) = self.bones.get_mut(i) {
+                for c in b.curves.iter_mut().filter(|c| !c.is_empty()) {
+                    c.cycle = on;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub characters: Vec<Character>,
@@ -340,6 +465,48 @@ mod tests {
         assert_eq!(c.depth(2), 2);
         assert_eq!(channel_index("rz"), Some(5));
         assert_eq!(channel_index("Scale Y"), Some(7));
+    }
+
+    #[test]
+    fn mirroring_and_pose_clipboard() {
+        assert_eq!(mirror_name("UpperArm.L").as_deref(), Some("UpperArm.R"));
+        assert_eq!(mirror_name("hand_r").as_deref(), Some("hand_l"));
+        assert_eq!(mirror_name("LeftEye").as_deref(), Some("RightEye"));
+        assert_eq!(mirror_name("Head"), None);
+        let mut c = crate::templates::pip_waving();
+        c.evaluate(20.0);
+        let (l, r) = (c.find("UpperArm.L").unwrap(), c.find("UpperArm.R").unwrap());
+        let (head, r_ry) = (c.find("Head").unwrap(), c.bones[r].pose[4]);
+        let head_rz = c.bones[head].pose[5];
+        c.mirror_pose();
+        assert!((c.bones[l].pose[4] + r_ry).abs() < 1e-4, "left arm takes the right arm's pose, mirrored");
+        assert!((c.bones[head].pose[5] + head_rz).abs() < 1e-4, "a head turn flips");
+        let snap = c.pose_snapshot();
+        let mut other = crate::templates::pip();
+        assert_eq!(other.paste_pose(&snap), other.bones.len());
+        assert_eq!(other.bones[l].pose, c.bones[l].pose);
+    }
+
+    #[test]
+    fn retiming_keys() {
+        let mut c = arm();
+        for f in [1.0, 10.0, 20.0] {
+            c.bones[1].curves[5].set_key(f, f);
+            c.bones[1].curves[3].set_key(f, -f);
+        }
+        assert!(c.move_keys(1, 10.0, 12.0));
+        assert!(!c.move_keys(1, 12.0, 20.0), "can't land on another key");
+        assert_eq!(c.bones[1].curves[5].keys.iter().map(|k| k.frame).collect::<Vec<_>>(), vec![1.0, 12.0, 20.0]);
+        // twice as slow around frame 1
+        let out = c.scale_keys(&[(1, 12.0), (1, 20.0)], 1.0, 2.0);
+        assert_eq!(c.bones[1].curves[3].keys.iter().map(|k| k.frame).collect::<Vec<_>>(), vec![1.0, 23.0, 39.0]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(c.hold(1, 30.0), 2);
+        assert_eq!(c.bones[1].curves[5].eval(30.0), Some(10.0), "the hold repeats the previous key (frame 23, value 10)");
+        c.delete_keys(1, 30.0);
+        assert!(c.bones[1].curves[5].key_at(30.0).is_none());
+        c.set_cycle(&[1], true);
+        assert!(c.bones[1].curves[5].cycle && !c.bones[0].curves[5].cycle);
     }
 
     #[test]

@@ -39,6 +39,9 @@ const SAME_FRAME: f32 = 0.01;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FCurve {
     pub keys: Vec<Key>,
+    /// Repeat the keyed section before and after it (walk cycles, idles).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cycle: bool,
 }
 
 impl FCurve {
@@ -111,6 +114,8 @@ impl FCurve {
         let keys = &self.keys;
         let first = keys.first()?;
         let last = keys.last()?;
+        let period = last.frame - first.frame;
+        let frame = if self.cycle && period > 0.5 { first.frame + (frame - first.frame).rem_euclid(period) } else { frame };
         if frame <= first.frame {
             return Some(first.value);
         }
@@ -185,6 +190,16 @@ mod tests {
         }
         // smooth: eases out of the first key (linear would be 15 at frame 2.5)
         assert!((c.eval(2.5).unwrap() - 15.0).abs() > 1.0);
+    }
+
+    #[test]
+    fn cycles_repeat_the_keyed_section() {
+        let mut c = curve(&[(1.0, 0.0), (11.0, 10.0), (21.0, 0.0)]);
+        assert_eq!(c.eval(31.0), Some(0.0));
+        c.cycle = true;
+        assert!((c.eval(31.0).unwrap() - 10.0).abs() < 1e-4, "frame 31 = frame 11");
+        assert!((c.eval(-9.0).unwrap() - 10.0).abs() < 1e-4, "before the first key too");
+        assert_eq!(c.eval(21.0), Some(0.0));
     }
 
     #[test]

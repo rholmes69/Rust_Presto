@@ -4,11 +4,16 @@
 use crate::rig::{euler_quat, Character};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-/// The (upper, lower) bones of the limb ending at `end`, if it has two ancestors.
+/// The (upper, lower) bones of the limb ending at `end`: the end must be a tip (no
+/// children) and both segments real limb lengths, so hands and feet qualify but upper
+/// arms (which have children) and tiny parts like pupils don't.
 pub fn chain(ch: &Character, end: usize) -> Option<(usize, usize)> {
-    let lower = ch.bones.get(end)?.parent?;
+    let e = ch.bones.get(end)?;
+    let lower = e.parent?;
     let upper = ch.bones[lower].parent?;
-    Some((upper, lower))
+    let is_tip = ch.children(end).next().is_none();
+    let long = e.offset.length() >= 5.0 && ch.bones[lower].offset.length() >= 5.0;
+    (is_tip && long).then_some((upper, lower))
 }
 
 /// Which way the middle joint should bend: knees forward (-Y), elbows back (+Y).
@@ -124,6 +129,12 @@ mod tests {
         let dir = (joint(&ch, hand) - shoulder).normalize();
         assert!(dir.dot(-Vec3::Y) > 0.99 && miss > 100.0, "{dir} {miss}");
         assert!(chain(&ch, 0).is_none());
+        for not_a_limb_end in ["UpperArm.R", "LowerArm.L", "Pupil.L", "Head", "Thigh.L"] {
+            assert!(chain(&ch, ch.find(not_a_limb_end).unwrap()).is_none(), "{not_a_limb_end}");
+        }
+        for end in ["Hand.L", "Hand.R", "Foot.L", "Foot.R"] {
+            assert!(chain(&ch, ch.find(end).unwrap()).is_some(), "{end}");
+        }
     }
 
     #[test]
