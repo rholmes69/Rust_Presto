@@ -10,6 +10,7 @@ mod ik;
 mod io;
 mod library;
 mod llm;
+mod mcp;
 mod mesh;
 mod openrouter;
 mod prims;

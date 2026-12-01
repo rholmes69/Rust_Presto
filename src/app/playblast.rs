@@ -74,6 +74,11 @@ pub fn write_gif(path: &std::path::Path, frames: Vec<RgbaImage>, fps: f32) -> Re
 }
 
 impl App {
+    /// Recording, or still writing the GIF.
+    pub(super) fn playblast_busy(&self) -> bool {
+        self.blast.run.is_some() || self.blast.writing.is_some()
+    }
+
     pub(super) fn recording(&self) -> bool {
         self.blast.run.is_some()
     }
