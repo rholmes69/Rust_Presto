@@ -21,6 +21,7 @@ mod dopesheet;
 mod history;
 mod library_ui;
 mod onion;
+mod playblast;
 mod refpose_ui;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -116,6 +117,7 @@ pub struct App {
     history: history::HistoryState,
     lib: library_ui::LibState,
     refs: refpose_ui::RefState,
+    blast: playblast::BlastState,
     /// Edits to a .L / .R bone's build also go to its partner.
     symmetry: bool,
 }
@@ -153,6 +155,7 @@ impl App {
             history: Default::default(),
             lib: Default::default(),
             refs: Default::default(),
+            blast: Default::default(),
             symmetry: true,
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
@@ -195,6 +198,12 @@ impl App {
                 }
                 Err(e) => app.status = format!("Open failed: {e}"),
             }
+        }
+        // --playblast out.gif|folder [--turntable] records as soon as the window is up
+        if let Some(out) = after("--playblast") {
+            app.blast.gif = out.to_lowercase().ends_with(".gif");
+            app.blast.turntable = args.iter().any(|a| a == "--turntable");
+            app.playblast_start(PathBuf::from(out));
         }
         app
     }
@@ -460,6 +469,15 @@ impl App {
         let Some(p) = rfd::FileDialog::new().add_filter("Wavefront OBJ", &["obj"]).set_file_name("pose.obj").save_file() else { return };
         match std::fs::write(&p, io::obj_text(&self.scene)) {
             Ok(()) => self.status = format!("Exported the pose on frame {} to {}", self.frame.round(), p.display()),
+            Err(e) => self.status = format!("Export failed: {e}"),
+        }
+    }
+
+    fn export_glb(&mut self) {
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "scene".into());
+        let Some(p) = rfd::FileDialog::new().add_filter("glTF binary", &["glb"]).set_file_name(format!("{name}.glb")).save_file() else { return };
+        match std::fs::write(&p, crate::gltf::glb(&self.scene)) {
+            Ok(()) => self.status = format!("Exported characters, skeletons and animation to {}", p.display()),
             Err(e) => self.status = format!("Export failed: {e}"),
         }
     }
@@ -762,8 +780,12 @@ impl App {
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
         self.history.view_rect = rect;
         let painter = ui.painter_at(rect);
-        self.draw_reference_planes(&painter, &view);
-        self.draw_overlay(&painter, &view);
+        if self.recording() {
+            self.draw_burn_in(&painter, rect);
+        } else {
+            self.draw_reference_planes(&painter, &view);
+            self.draw_overlay(&painter, &view);
+        }
     }
 
     fn draw_overlay(&self, painter: &egui::Painter, view: &View) {
@@ -865,6 +887,12 @@ impl App {
                     ui.separator();
                     if item(ui, "Export pose as OBJ...", "") {
                         self.export_obj();
+                    }
+                    if item(ui, "Export glTF (.glb)...", "") {
+                        self.export_glb();
+                    }
+                    if item(ui, "Playblast...", "") {
+                        self.blast.open = true;
                     }
                     ui.separator();
                     if item(ui, "Quit", "") {
@@ -1544,6 +1572,7 @@ impl eframe::App for App {
         }
         self.copilot_poll();
         self.handle_screenshots(ctx);
+        self.playblast_tick(ctx);
         self.autosave_tick();
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
@@ -1573,10 +1602,14 @@ impl eframe::App for App {
         self.timeline(ctx);
         self.graph_editor(ctx);
         self.dope_sheet(ctx);
-        self.recovery_window(ctx);
-        self.versions_window(ctx);
-        self.library_window(ctx);
-        self.refpose_window(ctx);
+        if !self.recording() {
+            // floating windows would end up in the recorded frames
+            self.recovery_window(ctx);
+            self.versions_window(ctx);
+            self.library_window(ctx);
+            self.refpose_window(ctx);
+            self.playblast_window(ctx);
+        }
         self.outliner(ctx);
         self.copilot_panel(ctx);
         self.inspector(ctx);

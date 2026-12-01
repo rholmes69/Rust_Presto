@@ -74,23 +74,7 @@ pub fn when(t: u64) -> String {
 
 /// Crop a screenshot to `rect` (points) and shrink it to at most `max` pixels wide, as PNG.
 fn crop_png(img: &egui::ColorImage, rect: Rect, ppp: f32, max: u32) -> Option<Vec<u8>> {
-    let [w, h] = img.size;
-    let (x0, y0) = (((rect.min.x * ppp) as usize).min(w), ((rect.min.y * ppp) as usize).min(h));
-    let (x1, y1) = (((rect.max.x * ppp) as usize).min(w), ((rect.max.y * ppp) as usize).min(h));
-    if x1 <= x0 + 4 || y1 <= y0 + 4 {
-        return None;
-    }
-    let mut buf = image::RgbaImage::new((x1 - x0) as u32, (y1 - y0) as u32);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let c = img.pixels[y * w + x];
-            buf.put_pixel((x - x0) as u32, (y - y0) as u32, image::Rgba([c.r(), c.g(), c.b(), 255]));
-        }
-    }
-    if buf.width() > max {
-        let nh = (buf.height() as f32 * max as f32 / buf.width() as f32).round().max(1.0) as u32;
-        buf = image::imageops::resize(&buf, max, nh, image::imageops::FilterType::Triangle);
-    }
+    let buf = super::playblast::crop_rgba(img, rect, ppp, max)?;
     let mut out = std::io::Cursor::new(Vec::new());
     buf.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
@@ -183,6 +167,9 @@ impl App {
         });
         let Some(img) = shots.last() else { return };
         let ppp = ctx.pixels_per_point();
+        if self.playblast_shot(img, ppp) {
+            return;
+        }
         if let Some(p) = self.history.pending_file.take() {
             if let Some(png) = crop_png(img, self.history.view_rect, ppp, 160) {
                 let _ = std::fs::write(p, png);
