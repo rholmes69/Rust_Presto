@@ -30,6 +30,7 @@ pub struct Version {
     pub thumb: String,
 }
 
+#[allow(dead_code)] // used by tests and the live Copilot test
 pub fn save(path: &Path, scene: &Scene) -> Result<(), String> {
     save_with_versions(path, scene, &[])
 }
@@ -43,6 +44,7 @@ pub fn save_with_versions(path: &Path, scene: &Scene, versions: &[Version]) -> R
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+#[allow(dead_code)] // used by tests
 pub fn load(path: &Path) -> Result<Scene, String> {
     load_with_versions(path).map(|r| r.0)
 }

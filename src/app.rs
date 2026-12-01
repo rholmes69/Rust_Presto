@@ -876,6 +876,12 @@ impl App {
                         self.delete_keys_here();
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if ui.button("Check animation").on_hover_text("Joint limits, the floor, loops and the frame range").clicked() {
+                        let p = crate::checks::check_scene(&self.scene);
+                        self.status = if p.is_empty() { "Animation check: all good".into() } else { format!("Animation check: {}", p.join("; ")) };
+                        ui.close_menu();
+                    }
                 });
                 ui.menu_button("Add", |ui| {
                     for t in templates::CHARACTERS {

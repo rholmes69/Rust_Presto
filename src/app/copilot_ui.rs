@@ -5,6 +5,7 @@ use super::*;
 use crate::copilot::{self as cp, Command, Ctx, Effect};
 use crate::llm::{self, ChatMsg, Event, LocalModel, Request};
 use crate::openrouter as orr;
+use crate::checks;
 use crate::settings::Settings;
 
 const MAX_PICTURES: usize = 9;
@@ -72,6 +73,10 @@ pub struct Copilot {
     before: Option<Scene>,
     pushed: bool,
     ctx: Ctx,
+    /// The request being answered, and whether its one check-and-fix round has run.
+    turn_prompt: String,
+    turn_model: String,
+    review_round: u32,
     startup_prompt: Option<String>,
     focus: bool,
 }
@@ -88,6 +93,9 @@ impl Copilot {
         let repaint = ctx.clone();
         let client = llm::Client::new(settings.ollama_host.clone(), move || repaint.request_repaint());
         client.send(Request::ListLocal);
+        if orr::has_key() {
+            client.send(Request::ListRemote); // prices for cost estimates
+        }
         Copilot {
             open: settings.copilot_open,
             settings,
@@ -107,6 +115,9 @@ impl Copilot {
             before: None,
             pushed: false,
             ctx: Ctx::default(),
+            turn_prompt: String::new(),
+            turn_model: String::new(),
+            review_round: 0,
             startup_prompt: after("--copilot"),
             focus: false,
         }
@@ -190,13 +201,23 @@ impl App {
                     self.copilot_apply_all(&commands);
                 }
                 Event::Usage(u) => {
+                    let month = checks::this_month();
+                    if self.copilot.settings.spend_month != month {
+                        self.copilot.settings.spend_month = month;
+                        self.copilot.settings.spend_usd = 0.0;
+                    }
+                    self.copilot.settings.spend_usd += u.cost;
+                    self.copilot.save_settings();
                     if let Some(m) = self.streaming_msg() {
-                        let line = format!("{} tokens, ${:.4}", u.prompt_tokens + u.completion_tokens, u.cost);
+                        let line = format!("{} tokens, {}", u.prompt_tokens + u.completion_tokens, checks::dollars(u.cost));
                         m.meta = if m.meta.is_empty() { line } else { format!("{} · {line}", m.meta) };
                     }
                 }
                 Event::Done { model, reply, commands, secs } => {
                     self.copilot_apply_all(&commands);
+                    if self.copilot_maybe_review(&model, &reply, secs) {
+                        continue;
+                    }
                     let mut summary = String::new();
                     if let Some(m) = self.streaming_msg() {
                         if !reply.trim().is_empty() {
@@ -233,7 +254,49 @@ impl App {
         }
     }
 
+    /// After an answer: if it introduced animation problems, ask the model once to fix them
+    /// (the fix lands in the same undo step). Returns true if a review started.
+    fn copilot_maybe_review(&mut self, model: &str, reply: &str, secs: f32) -> bool {
+        if !self.copilot.settings.review || self.copilot.review_round > 0 {
+            return false;
+        }
+        let Some(before) = self.copilot.before.clone() else { return false };
+        let old = checks::check_scene(&before);
+        let new: Vec<String> = checks::check_scene(&self.scene).into_iter().filter(|p| !old.contains(p)).collect();
+        if new.is_empty() {
+            return false;
+        }
+        if let Some(m) = self.streaming_msg() {
+            if !reply.trim().is_empty() {
+                m.text = reply.to_string();
+            }
+            m.streaming = false;
+            m.status.clear();
+            m.meta = format!("{} · {secs:.1}s", llm::display_model(model));
+            for p in &new {
+                m.log.push((LogKind::Err, format!("check: {p}")));
+            }
+        }
+        let mut m = Msg::new(Role::Ai, "");
+        m.streaming = true;
+        m.status = format!("Fixing {} problem(s)…", new.len());
+        self.copilot.msgs.push(m);
+        self.copilot.review_round += 1;
+        let scene = cp::describe_scene(&self.scene, self.frame.round(), self.sel.map(|s| (s.ch, s.bone)));
+        self.copilot.client.send(Request::Chat(llm::ChatReq {
+            model: model.to_string(),
+            vision_model: None,
+            history: self.copilot.history.clone(),
+            scene,
+            prompt: checks::review_prompt(&self.copilot.turn_prompt, &new),
+            images: vec![],
+            fallback: None,
+        }));
+        true
+    }
+
     fn copilot_finish(&mut self) {
+        self.copilot.review_round = 0;
         self.copilot.busy = false;
         self.copilot.before = None;
         self.copilot.pushed = false;
@@ -337,7 +400,11 @@ impl App {
                 return;
             }
         }
-        let Some(model) = self.copilot.builder_model() else {
+        // quick pose edits can go to a small fast model
+        let quick = (self.copilot.settings.route_quick && pictures.is_empty() && checks::classify(&text) == Some(true))
+            .then(|| Some(self.copilot.settings.quick_model.clone()).filter(|q| !q.is_empty()).or_else(|| llm::pick_quick(&self.copilot.local)))
+            .flatten();
+        let Some(model) = quick.clone().or_else(|| self.copilot.builder_model()) else {
             let mut m = Msg::new(
                 Role::Note,
                 format!("No AI model available. Install Ollama and run `ollama pull {}`, or add an OpenRouter key in settings to use a cloud model.", llm::RECOMMENDED_MODEL),
@@ -352,11 +419,34 @@ impl App {
             self.copilot.msgs.push(m);
             return;
         }
+        let s = &mut self.copilot.settings;
+        if orr::is_remote(&model) && s.budget_usd > 0.0 {
+            if s.spend_month != checks::this_month() {
+                s.spend_month = checks::this_month();
+                s.spend_usd = 0.0;
+            }
+            if s.spend_usd >= s.budget_usd {
+                let mut m = Msg::new(Role::Note, format!("This month's cloud budget ({}) is used up. Raise it in Settings, or pick a local model.", checks::dollars(s.budget_usd)));
+                m.error = true;
+                self.copilot.msgs.push(m);
+                return;
+            }
+        }
         let vision_model = if pictures.is_empty() { None } else { self.copilot.vision_model(&model) };
         let scene = cp::describe_scene(&self.scene, self.frame.round(), self.sel.map(|s| (s.ch, s.bone)));
         let mut m = Msg::new(Role::Ai, "");
         m.streaming = true;
         m.status = "Starting…".into();
+        if quick.is_some() {
+            m.meta = format!("quick edit, {}", llm::display_model(&model));
+        }
+        // estimate the cost up front when the model's price is known (system prompt ~6k chars)
+        if let Some(info) = orr::is_remote(&model).then(|| self.copilot.remote.iter().find(|r| r.id == orr::model_id(&model))).flatten() {
+            let est = checks::estimate_cost(6000 + scene.len() + text.len(), info.price_in, info.price_out);
+            m.meta = format!("≈ {} est.", checks::dollars(est));
+        }
+        self.copilot.turn_prompt = text.clone();
+        self.copilot.turn_model = model.clone();
         self.copilot.msgs.push(m);
         self.copilot.busy = true;
         self.copilot.before = Some(self.scene.clone());
@@ -642,6 +732,20 @@ impl App {
                 None => {}
             }
             ui.label(egui::RichText::new("Keys are saved only in your settings file on this computer.").size(10.5).color(Color32::GRAY));
+            changed |= ui
+                .checkbox(&mut self.copilot.settings.review, "Check & fix AI animations")
+                .on_hover_text("After an answer, check joint limits, the floor, loops and the frame range, and ask the model once to fix new problems")
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.copilot.settings.route_quick, "Quick pose edits use a fast model")
+                .on_hover_text("\"bend the knee more\" goes to a small model; animations use the main one")
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label("Cloud budget / month");
+                changed |= ui.add(egui::DragValue::new(&mut self.copilot.settings.budget_usd).range(0.0..=1000.0).speed(0.1).prefix("$").max_decimals(2)).on_hover_text("0 = no limit").changed();
+            });
+            let spent = if self.copilot.settings.spend_month == checks::this_month() { self.copilot.settings.spend_usd } else { 0.0 };
+            ui.label(egui::RichText::new(format!("Spent this month: {}", checks::dollars(spent))).size(11.0).color(Color32::GRAY));
             if ui.toggle_value(&mut self.copilot.browse, "Browse cloud models…").clicked() && self.copilot.browse && self.copilot.remote.is_empty() {
                 self.copilot.client.send(Request::ListRemote);
             }

@@ -214,6 +214,16 @@ pub fn pick_smaller(models: &[LocalModel], model: &str) -> Option<String> {
     pick_builder(&smaller)
 }
 
+/// The biggest installed builder up to ~4.5B parameters (the automatic quick-edit model).
+pub fn pick_quick(models: &[LocalModel]) -> Option<String> {
+    models
+        .iter()
+        .filter(|m| m.builder && !m.vision)
+        .filter_map(|m| param_billions(m).filter(|b| *b <= 4.5).map(|b| (b, m)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, m)| m.name.clone())
+}
+
 /// Best installed vision model.
 pub fn pick_vision(models: &[LocalModel]) -> Option<String> {
     for pref in VISION_MODELS {
@@ -534,6 +544,7 @@ mod tests {
         assert_eq!(pick_smaller(&models, "qwen3:8b").as_deref(), Some("qwen3:4b"));
         assert_eq!(pick_vision(&models).as_deref(), Some("qwen2.5vl:7b"));
         assert!(pick_builder(&models[..1]).is_none(), "decision-only models can't build");
+        assert_eq!(pick_quick(&models).as_deref(), Some("qwen3:4b"));
         assert!(is_memory_error("model failed to allocate buffer") && friendly_error("connection refused", "x").contains("Ollama"));
     }
 
