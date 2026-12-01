@@ -460,6 +460,7 @@ pub fn apply(scene: &mut Scene, ctx: &mut Ctx, c: &Command) -> Result<(String, E
             if set.is_empty() {
                 return Err("pose needs rotation, translate or scale".into());
             }
+            b.clamp_rotation();
             if keyed {
                 for &k in &set {
                     let v = b.pose[k];

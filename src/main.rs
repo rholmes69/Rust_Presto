@@ -4,6 +4,7 @@ mod anim;
 mod app;
 mod camera;
 mod copilot;
+mod ik;
 mod io;
 mod llm;
 mod mesh;
