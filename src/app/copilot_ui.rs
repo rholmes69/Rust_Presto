@@ -407,10 +407,11 @@ impl App {
                 "png" | "jpg" | "jpeg" => self.copilot_attach(ctx, name, &bytes),
                 "pup" => {
                     if let Some(p) = &f.path {
-                        match io::load(p) {
-                            Ok(s) => {
+                        match io::load_with_versions(p) {
+                            Ok((s, v)) => {
                                 self.checkpoint();
                                 self.scene = s;
+                                self.history.versions = v;
                                 self.path = Some(p.clone());
                                 self.sel = None;
                                 self.after_structure_change();
