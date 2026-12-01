@@ -24,6 +24,7 @@ mod mcp_ui;
 mod onion;
 mod playblast;
 mod refpose_ui;
+mod voice_ui;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Sel {
@@ -120,6 +121,7 @@ pub struct App {
     refs: refpose_ui::RefState,
     blast: playblast::BlastState,
     mcp: mcp_ui::McpState,
+    voice: voice_ui::VoiceState,
     /// Edits to a .L / .R bone's build also go to its partner.
     symmetry: bool,
 }
@@ -159,6 +161,7 @@ impl App {
             refs: Default::default(),
             blast: Default::default(),
             mcp: Default::default(),
+            voice: Default::default(),
             symmetry: true,
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
@@ -1579,6 +1582,7 @@ impl eframe::App for App {
         self.copilot_poll();
         self.mcp_sync(ctx);
         self.mcp_poll(ctx);
+        self.voice_poll(ctx);
         self.handle_screenshots(ctx);
         self.playblast_tick(ctx);
         self.autosave_tick();

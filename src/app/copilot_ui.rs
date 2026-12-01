@@ -55,7 +55,7 @@ struct Picture {
 
 pub struct Copilot {
     pub open: bool,
-    settings: Settings,
+    pub(super) settings: Settings,
     client: llm::Client,
     local: Vec<LocalModel>,
     local_err: Option<String>,
@@ -140,7 +140,7 @@ impl Copilot {
         llm::pick_vision(&self.local)
     }
 
-    fn save_settings(&mut self) {
+    pub(super) fn save_settings(&mut self) {
         self.settings.copilot_open = self.open;
         let mut s = self.settings.clone();
         // don't persist a --copilot-model override
@@ -712,6 +712,7 @@ impl App {
                         }
                     }
                 }
+                self.voice_buttons(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.copilot.busy {
                         if ui.button("Stop").clicked() {
@@ -722,6 +723,7 @@ impl App {
                     }
                 });
             });
+            self.voice_status(ui);
             if send && !self.copilot.busy {
                 let t = self.copilot.input.clone();
                 self.copilot_send(t);
@@ -853,6 +855,7 @@ impl App {
                 }
             }
             self.mcp_settings(ui);
+            self.voice_settings(ui);
             if changed {
                 self.copilot.save_settings();
             }
