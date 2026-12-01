@@ -18,6 +18,8 @@ pub struct HistoryState {
     name: String,
     /// Version index waiting for its thumbnail screenshot.
     pending_shot: Option<usize>,
+    /// A thumbnail file waiting for a screenshot (library poses).
+    pending_file: Option<PathBuf>,
     pub view_rect: Rect,
     thumbs: HashMap<String, egui::TextureHandle>,
 }
@@ -32,6 +34,7 @@ impl Default for HistoryState {
             open: false,
             name: String::new(),
             pending_shot: None,
+            pending_file: None,
             view_rect: Rect::NOTHING,
             thumbs: HashMap::new(),
         }
@@ -179,10 +182,23 @@ impl App {
             i.raw.events.iter().filter_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }).collect()
         });
         let Some(img) = shots.last() else { return };
+        let ppp = ctx.pixels_per_point();
+        if let Some(p) = self.history.pending_file.take() {
+            if let Some(png) = crop_png(img, self.history.view_rect, ppp, 160) {
+                let _ = std::fs::write(p, png);
+                self.lib_thumbs_changed();
+            }
+        }
         let Some(i) = self.history.pending_shot.take() else { return };
-        if let (Some(v), Some(png)) = (self.history.versions.get_mut(i), crop_png(img, self.history.view_rect, ctx.pixels_per_point(), 200)) {
+        if let (Some(v), Some(png)) = (self.history.versions.get_mut(i), crop_png(img, self.history.view_rect, ppp, 200)) {
             v.thumb = base64::engine::general_purpose::STANDARD.encode(png);
         }
+    }
+
+    /// Ask for a screenshot of the 3D view saved as a thumbnail file.
+    pub(super) fn request_thumb_file(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.history.pending_file = Some(path);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
     }
 
     fn thumb(&mut self, ctx: &egui::Context, key: &str, b64: &str) -> Option<egui::TextureHandle> {

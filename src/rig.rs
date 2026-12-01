@@ -305,6 +305,22 @@ impl Character {
         }
     }
 
+    /// Copy bone `src`'s joint position and body part onto `dst`, mirrored across X = 0.
+    pub fn mirror_build(&mut self, src: usize, dst: usize) {
+        if src == dst || src >= self.bones.len() || dst >= self.bones.len() {
+            return;
+        }
+        let (off, part) = (self.bones[src].offset, self.bones[src].part.clone());
+        let d = &mut self.bones[dst];
+        d.offset = Vec3::new(-off.x, off.y, off.z);
+        d.part = part.map(|mut p| {
+            p.offset.x = -p.offset.x;
+            p.rot.y = -p.rot.y;
+            p.rot.z = -p.rot.z;
+            p
+        });
+    }
+
     /// Move every key of `bone` on frame `from` to frame `to` (refused where a key already exists).
     pub fn move_keys(&mut self, bone: usize, from: f32, to: f32) -> bool {
         let Some(b) = self.bones.get_mut(bone) else { return false };
@@ -485,6 +501,18 @@ mod tests {
         let mut other = crate::templates::pip();
         assert_eq!(other.paste_pose(&snap), other.bones.len());
         assert_eq!(other.bones[l].pose, c.bones[l].pose);
+    }
+
+    #[test]
+    fn symmetric_building() {
+        let mut c = crate::templates::pip();
+        let (l, r) = (c.find("Hand.L").unwrap(), c.find("Hand.R").unwrap());
+        c.bones[l].offset.x = 30.0;
+        c.bones[l].part.as_mut().unwrap().size.x = 15.0;
+        c.mirror_build(l, r);
+        assert_eq!(c.bones[r].offset.x, -30.0);
+        assert_eq!(c.bones[r].part.as_ref().unwrap().size.x, 15.0);
+        assert_eq!(c.bones[r].part.as_ref().unwrap().offset.x, -c.bones[l].part.as_ref().unwrap().offset.x);
     }
 
     #[test]
