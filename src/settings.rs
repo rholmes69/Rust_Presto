@@ -17,6 +17,16 @@ pub struct Settings {
     /// Cloud models the user picked, shown in the model menu.
     pub remote_models: Vec<String>,
     pub copilot_open: bool,
+    /// Check AI animations and ask the model once to fix what's wrong.
+    pub review: bool,
+    /// Send quick pose edits to a small fast model.
+    pub route_quick: bool,
+    /// Empty = the biggest installed model up to ~4.5B.
+    pub quick_model: String,
+    /// Monthly OpenRouter budget in USD (0 = no limit) and this month's spending.
+    pub budget_usd: f64,
+    pub spend_month: String,
+    pub spend_usd: f64,
 }
 
 impl Default for Settings {
@@ -28,6 +38,12 @@ impl Default for Settings {
             openrouter_key: String::new(),
             remote_models: vec!["openrouter:anthropic/claude-haiku-4.5".into()],
             copilot_open: true,
+            review: true,
+            route_quick: false,
+            quick_model: String::new(),
+            budget_usd: 0.0,
+            spend_month: String::new(),
+            spend_usd: 0.0,
         }
     }
 }

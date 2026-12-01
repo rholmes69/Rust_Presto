@@ -52,6 +52,7 @@ impl Mesh {
         self.tris.is_empty()
     }
 
+    #[allow(dead_code)] // used by tests
     pub fn bbox(&self) -> Option<(Vec3, Vec3)> {
         if self.tris.is_empty() {
             None

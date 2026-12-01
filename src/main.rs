@@ -3,6 +3,7 @@
 mod anim;
 mod app;
 mod camera;
+mod checks;
 mod copilot;
 mod ik;
 mod io;
