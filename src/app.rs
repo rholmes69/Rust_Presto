@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 mod copilot_ui;
 mod dopesheet;
+mod onion;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Sel {
@@ -78,7 +79,10 @@ Graph editor (G)
 Dope sheet (D)
   Click or box-select keys, drag to retime, Scale timing,
   Loop. Ctrl+C / Ctrl+V copy and paste a pose, M mirrors it
-  left <-> right, H holds the previous key on this frame.";
+  left <-> right, H holds the previous key on this frame.
+Onion skin (O) and Trail (T)
+  Ghosts of earlier (blue) and later (red) frames; the
+  selected joint's path, click a key dot to jump to it.";
 
 pub struct App {
     scene: Scene,
@@ -105,6 +109,7 @@ pub struct App {
     copilot: copilot_ui::Copilot,
     show_dope: bool,
     dope: dopesheet::DopeState,
+    onion: onion::OnionState,
 }
 
 impl App {
@@ -136,6 +141,7 @@ impl App {
             copilot: copilot_ui::Copilot::new(&cc.egui_ctx),
             show_dope: false,
             dope: Default::default(),
+            onion: Default::default(),
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
         let args: Vec<String> = std::env::args().collect();
@@ -152,6 +158,8 @@ impl App {
         }
         app.show_graph = args.iter().any(|a| a == "--graph");
         app.show_dope = args.iter().any(|a| a == "--dope");
+        app.onion.on = args.iter().any(|a| a == "--onion");
+        app.onion.trail = args.iter().any(|a| a == "--trail");
         if let Some(p) = std::env::args().skip(1).find(|a| a.to_lowercase().ends_with(".pup")) {
             let p = PathBuf::from(p);
             match io::load(&p) {
@@ -463,6 +471,8 @@ impl App {
                 Key::M if !cmd => self.mirror_pose(),
                 Key::H if !cmd => self.hold_here(),
                 Key::D if !cmd => self.show_dope = !self.show_dope,
+                Key::O if !cmd => self.onion.on = !self.onion.on,
+                Key::T if !cmd => self.onion.trail = !self.onion.trail,
                 Key::Z if cmd => self.undo(),
                 Key::Y if cmd => self.redo(),
                 Key::S if cmd => self.save(m.shift),
@@ -680,7 +690,8 @@ impl App {
         if resp.drag_stopped() {
             self.drag = Drag::None;
         }
-        if resp.clicked() {
+        let trail_hit = resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| self.trail_click(&view, p));
+        if resp.clicked() && !trail_hit {
             if let Some(p) = resp.interact_pointer_pos() {
                 self.sel = self.pick(&view, p).map(|h| h.0);
                 if let Some(s) = self.sel {
@@ -712,6 +723,7 @@ impl App {
                 });
             }
         }
+        items.extend(self.onion_items());
         let frame = FrameData { vp: view.vp, eye: view.eye, items, grid_half: 200.0, grid_model: Mat4::IDENTITY, grid_custom: false };
         let renderer = self.renderer.clone();
         let cb = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
@@ -742,6 +754,7 @@ impl App {
                 painter.circle_filled(j, if sel { 5.0 } else { 2.5 }, if sel { Color32::from_rgb(255, 120, 0) } else { col });
             }
         }
+        self.draw_trail(painter, view);
         // pins, and the IK handle on a selected hand or foot
         for ch in self.scene.characters.iter().filter(|c| c.visible) {
             for b in &ch.bones {
@@ -1217,6 +1230,8 @@ impl App {
                 }
                 ui.toggle_value(&mut self.show_graph, "Graph editor");
                 ui.toggle_value(&mut self.show_dope, "Dope sheet");
+                ui.separator();
+                self.onion_controls(ui);
             });
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click_and_drag());
             self.draw_ruler(ui, rect, &resp);
