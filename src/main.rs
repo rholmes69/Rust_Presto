@@ -5,6 +5,7 @@ mod app;
 mod camera;
 mod checks;
 mod copilot;
+mod gltf;
 mod ik;
 mod io;
 mod library;
