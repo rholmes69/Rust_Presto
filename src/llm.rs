@@ -54,6 +54,18 @@ pub enum Request {
     ListRemote,
     CheckKey,
     Chat(ChatReq),
+    PosePlan(PoseReq),
+}
+
+/// Reference pictures -> a pose table for one character.
+pub struct PoseReq {
+    pub vision_model: String,
+    pub planner_model: String,
+    /// (what the picture is, e.g. "frame 12, front view", base64 PNG)
+    pub pictures: Vec<(String, String)>,
+    /// The character's bone names.
+    pub bones: Vec<String>,
+    pub note: String,
 }
 
 #[derive(Debug)]
@@ -72,6 +84,9 @@ pub enum Event {
     Error(String),
     /// OpenRouter tokens and cost of the request that just finished.
     Usage(orr::Usage),
+    PoseStatus(String),
+    /// (what the vision model saw, the pose table, seconds)
+    PosePlanned(Result<(String, Vec<crate::refpose::PoseRow>, f32), String>),
 }
 
 pub struct Client {
@@ -107,6 +122,7 @@ impl Client {
                             cancel2.store(false, Ordering::Relaxed);
                             run_chat(&agent, &host, r, &ev_tx, &repaint, &cancel2)
                         }
+                        Request::PosePlan(r) => Event::PosePlanned(run_pose_plan(&agent, &host, r, &ev_tx, &repaint)),
                     };
                     let usage = orr::take_usage();
                     if !usage.is_empty() {
@@ -273,6 +289,60 @@ fn describe(agent: &ureq::Agent, host: &str, model: &str, images: &[String], req
         return Err(format!("{model} returned an empty description"));
     }
     Ok(text)
+}
+
+fn run_pose_plan(
+    agent: &ureq::Agent,
+    host: &str,
+    r: PoseReq,
+    tx: &Sender<Event>,
+    repaint: &dyn Fn(),
+) -> Result<(String, Vec<crate::refpose::PoseRow>, f32), String> {
+    let t0 = Instant::now();
+    let status = |s: String| {
+        let _ = tx.send(Event::PoseStatus(s));
+        repaint();
+    };
+    let mut ask = String::new();
+    for (i, (what, _)) in r.pictures.iter().enumerate() {
+        ask += &format!("Picture {} is {what}. ", i + 1);
+    }
+    ask += "For EACH picture describe the angles of the head, spine, each upper arm, elbow, thigh and knee.";
+    if !r.note.trim().is_empty() {
+        ask += &format!(" Notes from the animator: {}", r.note.trim());
+    }
+    let images: Vec<String> = r.pictures.iter().map(|p| p.1.clone()).collect();
+    status(format!("Reading {} picture(s) with {}…", images.len(), display_model(&r.vision_model)));
+    let description = describe(agent, host, &r.vision_model, &images, &ask)?;
+    status(format!("Planning poses with {}…", display_model(&r.planner_model)));
+    let system = crate::refpose::plan_prompt(&r.bones);
+    let user = format!("{ask}\n\nWhat the pictures show:\n{description}");
+    let text = if orr::is_remote(&r.planner_model) {
+        orr::complete(
+            agent,
+            &r.planner_model,
+            &[json!({"role": "system", "content": system}), json!({"role": "user", "content": user})],
+            &orr::Opts { temperature: 0.2, json: true },
+        )?
+    } else {
+        let body = json!({
+            "model": r.planner_model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "stream": false,
+            "think": false,
+            "format": crate::refpose::plan_schema(),
+            "keep_alive": "30m",
+            "options": {"temperature": 0.2, "num_ctx": 8192}
+        });
+        let mut resp = agent.post(&format!("{host}/api/chat")).send_json(&body).map_err(|e| friendly_error(&e.to_string(), &r.planner_model))?;
+        let v: Value = resp.body_mut().read_json().map_err(|e| format!("bad response from {}: {e}", r.planner_model))?;
+        if let Some(e) = v["error"].as_str() {
+            return Err(friendly_error(e, &r.planner_model));
+        }
+        v["message"]["content"].as_str().unwrap_or("").to_string()
+    };
+    let rows = crate::refpose::parse_rows(&text)?;
+    Ok((description, rows, t0.elapsed().as_secs_f32()))
 }
 
 fn run_chat(agent: &ureq::Agent, host: &str, r: ChatReq, tx: &Sender<Event>, repaint: &dyn Fn(), cancel: &AtomicBool) -> Event {

@@ -12,6 +12,7 @@ mod llm;
 mod mesh;
 mod openrouter;
 mod prims;
+mod refpose;
 mod render;
 mod rig;
 mod settings;

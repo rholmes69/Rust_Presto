@@ -152,6 +152,27 @@ impl Copilot {
 }
 
 impl App {
+    /// Installed local models that can do the job (vision = can read pictures).
+    pub(super) fn copilot_local_models(&self, vision: bool) -> Vec<String> {
+        self.copilot.local.iter().filter(|m| if vision { m.vision } else { m.builder }).map(|m| m.name.clone()).collect()
+    }
+
+    pub(super) fn copilot_remote_models(&self) -> Vec<String> {
+        self.copilot.settings.remote_models.clone()
+    }
+
+    pub(super) fn copilot_builder(&self) -> Option<String> {
+        self.copilot.builder_model()
+    }
+
+    pub(super) fn copilot_vision(&self, builder: &str) -> Option<String> {
+        self.copilot.vision_model(builder)
+    }
+
+    pub(super) fn copilot_client_send(&self, r: Request) {
+        self.copilot.client.send(r);
+    }
+
     pub(super) fn copilot_focus(&mut self) {
         self.copilot.focus = true;
     }
@@ -235,6 +256,8 @@ impl App {
                     self.copilot.history.push(ChatMsg { role: "assistant".into(), content: summary });
                     self.copilot_finish();
                 }
+                Event::PoseStatus(s) => self.ref_status(s),
+                Event::PosePlanned(r) => self.ref_planned(r),
                 Event::Error(e) => {
                     let cancelled = e == "cancelled";
                     if let Some(m) = self.streaming_msg() {
@@ -494,6 +517,7 @@ impl App {
                 _ => continue,
             };
             match ext.as_str() {
+                "png" | "jpg" | "jpeg" if self.refs.open => self.ref_add_picture(ctx, name, &bytes),
                 "png" | "jpg" | "jpeg" => self.copilot_attach(ctx, name, &bytes),
                 "pup" => {
                     if let Some(p) = &f.path {

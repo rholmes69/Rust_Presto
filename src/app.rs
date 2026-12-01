@@ -21,6 +21,7 @@ mod dopesheet;
 mod history;
 mod library_ui;
 mod onion;
+mod refpose_ui;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Sel {
@@ -114,6 +115,7 @@ pub struct App {
     onion: onion::OnionState,
     history: history::HistoryState,
     lib: library_ui::LibState,
+    refs: refpose_ui::RefState,
     /// Edits to a .L / .R bone's build also go to its partner.
     symmetry: bool,
 }
@@ -150,6 +152,7 @@ impl App {
             onion: Default::default(),
             history: Default::default(),
             lib: Default::default(),
+            refs: Default::default(),
             symmetry: true,
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
@@ -169,6 +172,16 @@ impl App {
         app.show_dope = args.iter().any(|a| a == "--dope");
         app.onion.on = args.iter().any(|a| a == "--onion");
         app.onion.trail = args.iter().any(|a| a == "--trail");
+        // --pictures a.png,b.png opens "Pictures to poses" with those pictures loaded
+        for p in after("--pictures").iter().flat_map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>()) {
+            match std::fs::read(&p) {
+                Ok(b) => {
+                    let name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(p.clone());
+                    app.ref_add_picture(&cc.egui_ctx, name, &b);
+                }
+                Err(e) => app.status = format!("Can't read {p}: {e}"),
+            }
+        }
         if let Some(p) = std::env::args().skip(1).find(|a| a.to_lowercase().ends_with(".pup")) {
             let p = PathBuf::from(p);
             match io::load_with_versions(&p) {
@@ -749,6 +762,7 @@ impl App {
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
         self.history.view_rect = rect;
         let painter = ui.painter_at(rect);
+        self.draw_reference_planes(&painter, &view);
         self.draw_overlay(&painter, &view);
     }
 
@@ -844,6 +858,9 @@ impl App {
                     }
                     if item(ui, "Library...", "B") {
                         self.lib.open = true;
+                    }
+                    if item(ui, "Pictures to poses...", "") {
+                        self.refs.open = true;
                     }
                     ui.separator();
                     if item(ui, "Export pose as OBJ...", "") {
@@ -1559,6 +1576,7 @@ impl eframe::App for App {
         self.recovery_window(ctx);
         self.versions_window(ctx);
         self.library_window(ctx);
+        self.refpose_window(ctx);
         self.outliner(ctx);
         self.copilot_panel(ctx);
         self.inspector(ctx);
