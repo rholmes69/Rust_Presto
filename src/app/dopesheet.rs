@@ -68,7 +68,7 @@ impl App {
     }
 
     /// After pasting or mirroring: key the pose where Auto key is on or a key already exists.
-    fn key_pose_if_auto(&mut self, ci: usize) {
+    pub(super) fn key_pose_if_auto(&mut self, ci: usize) {
         let (f, auto) = (self.frame.round(), self.auto_key);
         for b in &mut self.scene.characters[ci].bones {
             for k in 0..9 {

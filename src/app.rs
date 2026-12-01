@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 mod copilot_ui;
 mod dopesheet;
 mod history;
+mod library_ui;
 mod onion;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,6 +113,9 @@ pub struct App {
     dope: dopesheet::DopeState,
     onion: onion::OnionState,
     history: history::HistoryState,
+    lib: library_ui::LibState,
+    /// Edits to a .L / .R bone's build also go to its partner.
+    symmetry: bool,
 }
 
 impl App {
@@ -145,6 +149,8 @@ impl App {
             dope: Default::default(),
             onion: Default::default(),
             history: Default::default(),
+            lib: Default::default(),
+            symmetry: true,
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
         let args: Vec<String> = std::env::args().collect();
@@ -169,6 +175,7 @@ impl App {
                 Ok((s, v)) => {
                     app.scene = s;
                     app.history.versions = v;
+                    app.fit_view();
                     app.frame = app.scene.start as f32;
                     app.status = format!("Opened {}", p.display());
                     app.path = Some(p);
@@ -479,6 +486,7 @@ impl App {
                 Key::H if !cmd => self.hold_here(),
                 Key::D if !cmd => self.show_dope = !self.show_dope,
                 Key::O if !cmd => self.onion.on = !self.onion.on,
+                Key::B if !cmd => self.lib.open = !self.lib.open,
                 Key::T if !cmd => self.onion.trail = !self.onion.trail,
                 Key::Z if cmd => self.undo(),
                 Key::Y if cmd => self.redo(),
@@ -834,6 +842,9 @@ impl App {
                     if item(ui, "Versions...", "") {
                         self.history.open = true;
                     }
+                    if item(ui, "Library...", "B") {
+                        self.lib.open = true;
+                    }
                     ui.separator();
                     if item(ui, "Export pose as OBJ...", "") {
                         self.export_obj();
@@ -923,10 +934,32 @@ impl App {
         let Some(s) = self.sel else { return };
         self.checkpoint();
         let ch = &mut self.scene.characters[s.ch];
-        let bone = Bone::new("Bone", None, [0.0, 0.0, 12.0], Some(Part::new(PartShape::Capsule, [5.0, 5.0, 12.0], [0.0, 0.0, 6.0], [0.0; 3], [0.85, 0.6, 0.3])));
-        let i = ch.add_bone(bone, Some(s.bone));
-        self.sel = Some(Sel { ch: s.ch, bone: i });
-        self.status = "Added a child bone: set its position and shape in the Inspector".into();
+        let part = Some(Part::new(PartShape::Capsule, [5.0, 5.0, 12.0], [0.0, 0.0, 6.0], [0.0; 3], [0.85, 0.6, 0.3]));
+        let parent_name = ch.bones[s.bone].name.clone();
+        let partner = crate::rig::mirror_name(&parent_name).and_then(|n| ch.find(&n));
+        if self.symmetry && partner.is_some() {
+            // a side bone: add the child on this side and its mirror on the other
+            let side = if parent_name.ends_with(".R") || parent_name.ends_with("_R") || parent_name.contains("Right") { "R" } else { "L" };
+            let other = if side == "L" { "R" } else { "L" };
+            let i = ch.add_bone(Bone::new(&format!("Bone.{side}"), None, [0.0, 0.0, 12.0], part.clone()), Some(s.bone));
+            let name = ch.bones[i].name.clone();
+            let mirror = crate::rig::mirror_name(&name).unwrap_or_else(|| format!("Bone.{other}"));
+            let j = ch.add_bone(Bone::new(&mirror, None, [0.0, 0.0, 12.0], part), partner);
+            ch.mirror_build(i, j);
+            self.sel = Some(Sel { ch: s.ch, bone: i });
+            self.status = "Added a mirrored pair of child bones".into();
+        } else if self.symmetry && s.bone == 0 {
+            // the middle of the body: add a left / right pair
+            let i = ch.add_bone(Bone::new("Bone.L", None, [6.0, 0.0, 12.0], part.clone()), Some(s.bone));
+            let j = ch.add_bone(Bone::new("Bone.R", None, [-6.0, 0.0, 12.0], part), Some(s.bone));
+            ch.mirror_build(i, j);
+            self.sel = Some(Sel { ch: s.ch, bone: i });
+            self.status = "Added a left / right pair of bones".into();
+        } else {
+            let i = ch.add_bone(Bone::new("Bone", None, [0.0, 0.0, 12.0], part), Some(s.bone));
+            self.sel = Some(Sel { ch: s.ch, bone: i });
+            self.status = "Added a child bone: set its position and shape in the Inspector".into();
+        }
     }
 
     fn outliner(&mut self, ctx: &egui::Context) {
@@ -1114,6 +1147,7 @@ impl App {
                 }
             });
             ui.label(egui::RichText::new(if s.bone == 0 { "Root: position in the scene" } else { "Position relative to the parent joint" }).size(11.0).color(Color32::GRAY));
+            ui.checkbox(&mut self.symmetry, "Symmetry (.L / .R edits go to both sides)");
             ui.horizontal(|ui| {
                 if ui.button("Add child bone").clicked() {
                     action = Some("child");
@@ -1131,6 +1165,12 @@ impl App {
             self.redo.clear();
             self.editing = true;
             self.dirty = true;
+        }
+        if changed && self.symmetry {
+            let ch = &mut self.scene.characters[s.ch];
+            if let Some(partner) = crate::rig::mirror_name(&ch.bones[s.bone].name).and_then(|n| ch.find(&n)) {
+                ch.mirror_build(s.bone, partner);
+            }
         }
         if let Some((c, v)) = chan_set {
             if !self.editing {
@@ -1512,6 +1552,7 @@ impl eframe::App for App {
         self.dope_sheet(ctx);
         self.recovery_window(ctx);
         self.versions_window(ctx);
+        self.library_window(ctx);
         self.outliner(ctx);
         self.copilot_panel(ctx);
         self.inspector(ctx);

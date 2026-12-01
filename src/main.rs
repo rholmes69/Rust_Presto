@@ -6,6 +6,7 @@ mod camera;
 mod copilot;
 mod ik;
 mod io;
+mod library;
 mod llm;
 mod mesh;
 mod openrouter;
