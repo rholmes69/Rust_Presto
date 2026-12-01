@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 mod copilot_ui;
+mod dopesheet;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Sel {
@@ -71,9 +72,13 @@ Keys
 Timeline
   Click or drag the ruler to scrub; yellow marks are keys.
   Auto key records every pose change as a key.
-Graph editor
+Graph editor (G)
   Drag keys to change their time and value; pick Smooth,
-  Linear or Step for the selected key.";
+  Linear or Step for the selected key.
+Dope sheet (D)
+  Click or box-select keys, drag to retime, Scale timing,
+  Loop. Ctrl+C / Ctrl+V copy and paste a pose, M mirrors it
+  left <-> right, H holds the previous key on this frame.";
 
 pub struct App {
     scene: Scene,
@@ -98,6 +103,8 @@ pub struct App {
     editing: bool,
     title: String,
     copilot: copilot_ui::Copilot,
+    show_dope: bool,
+    dope: dopesheet::DopeState,
 }
 
 impl App {
@@ -127,6 +134,8 @@ impl App {
             editing: false,
             title: String::new(),
             copilot: copilot_ui::Copilot::new(&cc.egui_ctx),
+            show_dope: false,
+            dope: Default::default(),
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
         let args: Vec<String> = std::env::args().collect();
@@ -142,6 +151,7 @@ impl App {
             }
         }
         app.show_graph = args.iter().any(|a| a == "--graph");
+        app.show_dope = args.iter().any(|a| a == "--dope");
         if let Some(p) = std::env::args().skip(1).find(|a| a.to_lowercase().ends_with(".pup")) {
             let p = PathBuf::from(p);
             match io::load(&p) {
@@ -443,7 +453,16 @@ impl App {
                 Key::Home => self.set_frame(self.scene.start as f32),
                 Key::End => self.set_frame(self.scene.end as f32),
                 Key::K => self.key_selected(m.shift),
-                Key::Delete => self.delete_keys_here(),
+                Key::Delete => {
+                    if !self.delete_selected_keys() {
+                        self.delete_keys_here();
+                    }
+                }
+                Key::C if cmd => self.copy_pose(),
+                Key::V if cmd => self.paste_pose(),
+                Key::M if !cmd => self.mirror_pose(),
+                Key::H if !cmd => self.hold_here(),
+                Key::D if !cmd => self.show_dope = !self.show_dope,
                 Key::Z if cmd => self.undo(),
                 Key::Y if cmd => self.redo(),
                 Key::S if cmd => self.save(m.shift),
@@ -859,6 +878,7 @@ impl App {
                     ui.separator();
                     ui.checkbox(&mut self.show_skeleton, "Show all skeletons");
                     ui.checkbox(&mut self.show_graph, "Graph editor (G)");
+                    ui.checkbox(&mut self.show_dope, "Dope sheet (D)");
                     ui.checkbox(&mut self.cam.ortho, "Orthographic");
                 });
                 ui.menu_button("Help", |ui| {
@@ -1015,7 +1035,7 @@ impl App {
                     }
                 });
             }
-            let is_limb_end = b.parent.is_some_and(|p| ch_bones_parent(&before, s, p));
+            let is_limb_end = ik::chain(&before.characters[s.ch], s.bone).is_some();
             if is_limb_end {
                 ui.horizontal(|ui| {
                     if b.pin.is_some() {
@@ -1196,6 +1216,7 @@ impl App {
                     self.key_selected(false);
                 }
                 ui.toggle_value(&mut self.show_graph, "Graph editor");
+                ui.toggle_value(&mut self.show_dope, "Dope sheet");
             });
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click_and_drag());
             self.draw_ruler(ui, rect, &resp);
@@ -1412,11 +1433,6 @@ impl App {
     }
 }
 
-/// Whether the bone's parent has a parent too (so the bone ends a two-bone limb).
-fn ch_bones_parent(scene: &Scene, s: Sel, parent: usize) -> bool {
-    scene.characters.get(s.ch).and_then(|c| c.bones.get(parent)).is_some_and(|p| p.parent.is_some())
-}
-
 fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
@@ -1456,6 +1472,7 @@ impl eframe::App for App {
         self.status_bar(ctx);
         self.timeline(ctx);
         self.graph_editor(ctx);
+        self.dope_sheet(ctx);
         self.outliner(ctx);
         self.copilot_panel(ctx);
         self.inspector(ctx);
