@@ -19,6 +19,7 @@ mod render;
 mod rig;
 mod settings;
 mod templates;
+mod voice;
 
 use eframe::egui;
 
