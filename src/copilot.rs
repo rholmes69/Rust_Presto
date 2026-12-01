@@ -125,7 +125,8 @@ sx sy sz (scale, 1 = normal). Rotations are relative to the parent bone. Only th
 {guide}
 
 COMMANDS (one JSON object each, "action" plus only the fields it needs):
-- add_character: template (pip | lamp | ball | "pip waving" | "bouncing ball"), name, position [x, y].
+- add_character: template (pip | robot | dog | bird | snake | lamp | ball | "pip waving" | "bouncing ball"), name,
+  position [x, y]. The robot has Pip's bones, so Pip's pose guide fits it.
 - pose: target (character), bone, rotation [rx, ry, rz] and/or translate [tx, ty, tz] and/or scale [sx, sy, sz];
   mode "add" changes relative to the current pose. Add "frame" to also set keys there.
 - key: target, optional bone (no bone = every bone), frame (default: current frame). Records the current pose.
@@ -405,6 +406,14 @@ pub fn apply(scene: &mut Scene, ctx: &mut Ctx, c: &Command) -> Result<(String, E
                 templates::lamp()
             } else if t.contains("ball") {
                 templates::ball()
+            } else if t.contains("dog") || t.contains("pupp") || t.contains("quadruped") {
+                templates::dog()
+            } else if t.contains("bird") {
+                templates::bird()
+            } else if t.contains("robot") {
+                templates::robot()
+            } else if t.contains("snake") {
+                templates::snake()
             } else {
                 templates::pip()
             };
@@ -982,6 +991,14 @@ mod tests {
         assert_eq!(parse_simple("Go to frame 12").unwrap()[0].frame, Some(json!(12.0)));
         assert_eq!(parse_simple("play").unwrap()[0].action, "play");
         assert!(parse_simple("make him dance").is_none());
+        // every Add-menu character can be added by the Copilot too
+        for (t, name) in [("dog", "Dog"), ("a puppy", "Dog"), ("bird", "Bird"), ("robot", "Robot"), ("snake", "Snake")] {
+            let mut s = Scene::default();
+            let mut ctx = Ctx::default();
+            let r = run(&mut s, &mut ctx, &format!(r#"{{"reply":"","commands":[{{"action":"add_character","template":"{t}"}}]}}"#));
+            assert!(r[0].is_ok(), "{t}: {r:?}");
+            assert!(s.characters[0].name.starts_with(name), "{t} gave {}", s.characters[0].name);
+        }
         assert!(command_schema()["properties"]["commands"]["items"]["properties"]["channel"]["enum"].as_array().unwrap().len() == 9);
     }
 
