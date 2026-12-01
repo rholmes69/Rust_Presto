@@ -20,6 +20,7 @@ mod copilot_ui;
 mod dopesheet;
 mod history;
 mod library_ui;
+mod mcp_ui;
 mod onion;
 mod playblast;
 mod refpose_ui;
@@ -118,6 +119,7 @@ pub struct App {
     lib: library_ui::LibState,
     refs: refpose_ui::RefState,
     blast: playblast::BlastState,
+    mcp: mcp_ui::McpState,
     /// Edits to a .L / .R bone's build also go to its partner.
     symmetry: bool,
 }
@@ -156,6 +158,7 @@ impl App {
             lib: Default::default(),
             refs: Default::default(),
             blast: Default::default(),
+            mcp: Default::default(),
             symmetry: true,
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
@@ -175,6 +178,9 @@ impl App {
         app.show_dope = args.iter().any(|a| a == "--dope");
         app.onion.on = args.iter().any(|a| a == "--onion");
         app.onion.trail = args.iter().any(|a| a == "--trail");
+        if args.iter().any(|a| a == "--mcp") {
+            app.copilot_enable_mcp_for_session();
+        }
         // --pictures a.png,b.png opens "Pictures to poses" with those pictures loaded
         for p in after("--pictures").iter().flat_map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>()) {
             match std::fs::read(&p) {
@@ -1571,6 +1577,8 @@ impl eframe::App for App {
             self.editing = false;
         }
         self.copilot_poll();
+        self.mcp_sync(ctx);
+        self.mcp_poll(ctx);
         self.handle_screenshots(ctx);
         self.playblast_tick(ctx);
         self.autosave_tick();

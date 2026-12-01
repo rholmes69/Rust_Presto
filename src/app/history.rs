@@ -170,6 +170,7 @@ impl App {
         if self.playblast_shot(img, ppp) {
             return;
         }
+        self.mcp_shot(img, ppp);
         if let Some(p) = self.history.pending_file.take() {
             if let Some(png) = crop_png(img, self.history.view_rect, ppp, 160) {
                 let _ = std::fs::write(p, png);

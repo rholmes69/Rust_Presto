@@ -173,6 +173,67 @@ impl App {
         self.copilot.client.send(r);
     }
 
+    pub(super) fn apply_view(&mut self, v: &str) {
+        match v {
+            "front" => self.cam.set_angles(-90.0, 0.0),
+            "side" => self.cam.set_angles(0.0, 0.0),
+            "top" => self.cam.set_angles(-90.0, 89.0),
+            "perspective" => self.cam.set_angles(-62.0, 22.0),
+            _ => self.fit_view(),
+        }
+    }
+
+    pub(super) fn copilot_mcp_settings(&self) -> (bool, u16) {
+        (self.copilot.settings.mcp_enabled, self.copilot.settings.mcp_port)
+    }
+
+    pub(super) fn copilot_set_mcp(&mut self, on: bool, port: u16) {
+        self.copilot.settings.mcp_enabled = on;
+        self.copilot.settings.mcp_port = port;
+        self.copilot.save_settings();
+    }
+
+    /// --mcp: serve for this run without changing the saved setting.
+    pub(super) fn copilot_enable_mcp_for_session(&mut self) {
+        self.copilot.settings.mcp_enabled = true;
+    }
+
+    /// A note in the chat (e.g. what an external agent did), with its log lines.
+    pub(super) fn copilot_note(&mut self, text: String, log: Vec<String>) {
+        let mut m = Msg::new(Role::Note, text);
+        m.log = log.into_iter().map(|l| (if l.starts_with("error") || l.starts_with("skipped") { LogKind::Err } else { LogKind::Ok }, l)).collect();
+        self.copilot.msgs.push(m);
+    }
+
+    pub(super) fn copilot_last_answer(&self) -> String {
+        let Some(m) = self.copilot.msgs.iter().rev().find(|m| matches!(m.role, Role::Ai) || m.error) else {
+            return "(no answer)".into();
+        };
+        let mut s = m.text.clone();
+        for (_, l) in &m.log {
+            s.push_str("\n- ");
+            s.push_str(l);
+        }
+        s
+    }
+
+    /// Commands from outside the chat (an MCP agent): one undo step, one log line each.
+    pub(super) fn copilot_run_external(&mut self, cmds: &[Command]) -> Vec<String> {
+        self.copilot.before = None;
+        self.copilot.pushed = false;
+        self.copilot.ctx.character = self.sel.map(|s| s.ch);
+        self.copilot.ctx.bone = self.sel.map(|s| s.bone);
+        let log = cmds
+            .iter()
+            .map(|c| match self.copilot_apply(c) {
+                (LogKind::Err, l) => format!("error: {l}"),
+                (_, l) => l,
+            })
+            .collect();
+        self.copilot.pushed = false;
+        log
+    }
+
     pub(super) fn copilot_focus(&mut self) {
         self.copilot.focus = true;
     }
@@ -364,13 +425,7 @@ impl App {
                             self.frame = self.scene.start as f32;
                         }
                     }
-                    Effect::View(v) => match v.as_str() {
-                        "front" => self.cam.set_angles(-90.0, 0.0),
-                        "side" => self.cam.set_angles(0.0, 0.0),
-                        "top" => self.cam.set_angles(-90.0, 89.0),
-                        "perspective" => self.cam.set_angles(-62.0, 22.0),
-                        _ => self.fit_view(),
-                    },
+                    Effect::View(v) => self.apply_view(&v),
                     Effect::Undo => self.undo(),
                     Effect::Redo => self.redo(),
                     Effect::None => {}
@@ -797,6 +852,7 @@ impl App {
                     changed = true;
                 }
             }
+            self.mcp_settings(ui);
             if changed {
                 self.copilot.save_settings();
             }
