@@ -13,9 +13,10 @@ Every change should come with unit tests (`cargo test -j 1`) and a look at the r
    - Set `limits` on joints that only bend one way.
 2. Add a `Template { name, about, build: my_char }` to `CHARACTERS`. It then appears in the **Add** menu
    automatically.
-3. Optionally, let the Copilot add it: `copilot::apply` maps `add_character`'s `template` text to a builder. Today it
-   only knows pip, lamp, ball, "pip waving" and "bouncing ball". Add a branch there, and add the name to the
-   `add_character` line of `system_prompt`.
+3. Let the Copilot add it: `copilot::apply` maps `add_character`'s `template` text to a builder by keyword (pip,
+   robot, dog, bird, snake, lamp, ball, "pip waving", "bouncing ball"). Add a branch there before the `pip` fallback,
+   add the name to the `add_character` line of `system_prompt`, and extend the template loop in the
+   `characters_and_questions` test.
 4. Add a test: the rig is valid (parents before children), and `world_matrices` places the parts above the floor.
 
 If the new rig reuses Pip's bone names (as Robot does), Pip's library poses and clips and `POSE_GUIDE` apply to it

@@ -121,7 +121,7 @@ Models answer with one JSON object, validated against `copilot::command_schema()
 
 | Action | Fields |
 |---|---|
-| `add_character` | `template` (pip, lamp, ball, "pip waving", "bouncing ball"), `name`, `position` [x, y] |
+| `add_character` | `template` (pip, robot, dog, bird, snake, lamp, ball, "pip waving", "bouncing ball"), `name`, `position` [x, y] |
 | `delete_character` | `target` |
 | `rename` | `target`, optional `bone`, `name` |
 | `pose` | `target`, `bone`, `rotation` / `translate` / `scale` (2–3 numbers); `mode: "add"` for relative; `frame` also keys |
