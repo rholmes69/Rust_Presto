@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 mod copilot_ui;
 mod dopesheet;
+mod history;
 mod onion;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -110,6 +111,7 @@ pub struct App {
     show_dope: bool,
     dope: dopesheet::DopeState,
     onion: onion::OnionState,
+    history: history::HistoryState,
 }
 
 impl App {
@@ -142,6 +144,7 @@ impl App {
             show_dope: false,
             dope: Default::default(),
             onion: Default::default(),
+            history: Default::default(),
         };
         // startup flags (handy for demos and screenshots): --frame N, --select Character/Bone, --graph
         let args: Vec<String> = std::env::args().collect();
@@ -162,9 +165,10 @@ impl App {
         app.onion.trail = args.iter().any(|a| a == "--trail");
         if let Some(p) = std::env::args().skip(1).find(|a| a.to_lowercase().ends_with(".pup")) {
             let p = PathBuf::from(p);
-            match io::load(&p) {
-                Ok(s) => {
+            match io::load_with_versions(&p) {
+                Ok((s, v)) => {
                     app.scene = s;
+                    app.history.versions = v;
                     app.frame = app.scene.start as f32;
                     app.status = format!("Opened {}", p.display());
                     app.path = Some(p);
@@ -383,6 +387,7 @@ impl App {
     fn new_scene(&mut self, starter: bool) {
         self.checkpoint();
         self.scene = if starter { templates::starter_scene() } else { Scene::default() };
+        self.history.versions.clear();
         self.sel = None;
         self.path = None;
         self.frame = self.scene.start as f32;
@@ -393,10 +398,11 @@ impl App {
 
     fn open(&mut self) {
         let Some(p) = rfd::FileDialog::new().add_filter("Puppeteer scene", &["pup"]).pick_file() else { return };
-        match io::load(&p) {
-            Ok(s) => {
+        match io::load_with_versions(&p) {
+            Ok((s, v)) => {
                 self.checkpoint();
                 self.scene = s;
+                self.history.versions = v;
                 self.sel = None;
                 self.frame = self.scene.start as f32;
                 self.after_structure_change();
@@ -419,8 +425,9 @@ impl App {
                 p
             }
         };
-        match io::save(&path, &self.scene) {
+        match io::save_with_versions(&path, &self.scene, &self.history.versions) {
             Ok(()) => {
+                self.clear_autosave();
                 self.status = format!("Saved {}", path.display());
                 self.path = Some(path);
                 self.dirty = false;
@@ -732,6 +739,7 @@ impl App {
             }
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
+        self.history.view_rect = rect;
         let painter = ui.painter_at(rect);
         self.draw_overlay(&painter, &view);
     }
@@ -822,6 +830,9 @@ impl App {
                     }
                     if item(ui, "Save As...", "Ctrl+Shift+S") {
                         self.save(true);
+                    }
+                    if item(ui, "Versions...", "") {
+                        self.history.open = true;
                     }
                     ui.separator();
                     if item(ui, "Export pose as OBJ...", "") {
@@ -1455,11 +1466,22 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // unsaved work stays recoverable; a clean scene leaves nothing behind
+        if self.dirty && !self.scene.characters.is_empty() && self.history.recover.is_none() {
+            self.write_autosave();
+        } else {
+            self.clear_autosave();
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !ctx.input(|i| i.pointer.any_down()) && ctx.memory(|m| m.focused().is_none()) {
             self.editing = false;
         }
         self.copilot_poll();
+        self.handle_screenshots(ctx);
+        self.autosave_tick();
         self.handle_dropped_files(ctx);
         self.shortcuts(ctx);
         if self.playing {
@@ -1488,6 +1510,8 @@ impl eframe::App for App {
         self.timeline(ctx);
         self.graph_editor(ctx);
         self.dope_sheet(ctx);
+        self.recovery_window(ctx);
+        self.versions_window(ctx);
         self.outliner(ctx);
         self.copilot_panel(ctx);
         self.inspector(ctx);

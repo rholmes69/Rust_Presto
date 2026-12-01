@@ -13,10 +13,29 @@ struct FileFmt {
     format: String,
     version: u32,
     scene: Scene,
+    /// Named snapshots of the scene (oldest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<Version>,
+}
+
+/// A named snapshot kept inside the scene file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Version {
+    pub name: String,
+    /// Seconds since the Unix epoch.
+    pub time: u64,
+    pub scene: Scene,
+    /// Small PNG preview, base64.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thumb: String,
 }
 
 pub fn save(path: &Path, scene: &Scene) -> Result<(), String> {
-    let f = FileFmt { format: FORMAT.into(), version: 1, scene: scene.clone() };
+    save_with_versions(path, scene, &[])
+}
+
+pub fn save_with_versions(path: &Path, scene: &Scene, versions: &[Version]) -> Result<(), String> {
+    let f = FileFmt { format: FORMAT.into(), version: 1, scene: scene.clone(), versions: versions.to_vec() };
     let s = serde_json::to_string_pretty(&f).map_err(|e| e.to_string())?;
     // write next to the target and rename, so a crash mid-write can't destroy the old file
     let tmp = path.with_extension("pup.tmp");
@@ -25,18 +44,28 @@ pub fn save(path: &Path, scene: &Scene) -> Result<(), String> {
 }
 
 pub fn load(path: &Path) -> Result<Scene, String> {
+    load_with_versions(path).map(|r| r.0)
+}
+
+pub fn load_with_versions(path: &Path) -> Result<(Scene, Vec<Version>), String> {
     let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let f: FileFmt = serde_json::from_str(&s).map_err(|e| format!("not a valid scene file: {e}"))?;
     if f.format != FORMAT {
         return Err("not a Puppeteer RS scene".into());
     }
-    let mut scene = f.scene;
-    for c in &mut scene.characters {
-        for b in &mut c.bones {
-            b.curves.resize(9, Default::default());
+    let fix = |mut scene: Scene| {
+        for c in &mut scene.characters {
+            for b in &mut c.bones {
+                b.curves.resize(9, Default::default());
+            }
         }
-    }
-    Ok(scene)
+        scene
+    };
+    let versions = f.versions.into_iter().map(|mut v| {
+        v.scene = fix(v.scene);
+        v
+    }).collect();
+    Ok((fix(f.scene), versions))
 }
 
 /// Wavefront OBJ of every visible part in its current pose (one group per part, cm units).
@@ -84,6 +113,12 @@ mod tests {
         let back = load(&p).unwrap();
         let _ = std::fs::remove_file(&p);
         assert_eq!(back, s);
+        // versions travel inside the file
+        let v = vec![Version { name: "Blocking".into(), time: 5, scene: s.clone(), thumb: "AAAA".into() }];
+        save_with_versions(&p, &s, &v).unwrap();
+        let (_, back_v) = load_with_versions(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(back_v, v);
         let obj = obj_text(&s);
         assert!(obj.contains("g Pip_Head"));
         let verts = obj.lines().filter(|l| l.starts_with("v ")).count();
