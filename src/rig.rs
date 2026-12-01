@@ -53,6 +53,12 @@ pub struct Bone {
     /// One animation curve per channel.
     #[serde(default = "empty_curves")]
     pub curves: Vec<FCurve>,
+    /// Allowed (min, max) degrees for rotate X, Y and Z; None = free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<[[f32; 2]; 3]>,
+    /// World spot this limb end is pinned to (IK keeps it there when the body moves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Vec3>,
 }
 
 fn default_pose() -> [f32; 9] {
@@ -65,7 +71,16 @@ fn empty_curves() -> Vec<FCurve> {
 
 impl Bone {
     pub fn new(name: &str, parent: Option<usize>, offset: [f32; 3], part: Option<Part>) -> Bone {
-        Bone { name: name.into(), parent, offset: Vec3::from(offset), part, pose: DEFAULT_POSE, curves: empty_curves() }
+        Bone { name: name.into(), parent, offset: Vec3::from(offset), part, pose: DEFAULT_POSE, curves: empty_curves(), limits: None, pin: None }
+    }
+
+    /// Keep the rotate channels inside the joint limits.
+    pub fn clamp_rotation(&mut self) {
+        if let Some(l) = self.limits {
+            for k in 0..3 {
+                self.pose[3 + k] = self.pose[3 + k].clamp(l[k][0].min(l[k][1]), l[k][1].max(l[k][0]));
+            }
+        }
     }
 
     pub fn rotation(&self) -> Vec3 {

@@ -50,6 +50,23 @@ pub fn pip() -> Character {
         add(&mut c, &s("Shin"), Some(&s("Thigh")), [0.0, 0.0, -26.0], part(Capsule, [8.0, 8.0, 25.0], [0.0, 0.0, -12.0], [0.0; 3], PANTS));
         add(&mut c, &s("Foot"), Some(&s("Shin")), [0.0, 0.0, -25.0], part(Box, [9.0, 17.0, 6.0], [0.0, -4.0, -3.0], [0.0; 3], SHOE));
     }
+    // joint limits that keep poses believable (degrees, rotate X / Y / Z)
+    let lim = |c: &mut Character, bone: &str, l: [[f32; 2]; 3]| {
+        if let Some(i) = c.find(bone) {
+            c.bones[i].limits = Some(l);
+        }
+    };
+    lim(&mut c, "Head", [[-60.0, 60.0], [-40.0, 40.0], [-80.0, 80.0]]);
+    lim(&mut c, "Neck", [[-30.0, 40.0], [-30.0, 30.0], [-60.0, 60.0]]);
+    lim(&mut c, "Spine", [[-30.0, 60.0], [-35.0, 35.0], [-45.0, 45.0]]);
+    lim(&mut c, "Chest", [[-20.0, 40.0], [-25.0, 25.0], [-35.0, 35.0]]);
+    for side in ["L", "R"] {
+        lim(&mut c, &format!("Thigh.{side}"), [[-110.0, 45.0], [-45.0, 45.0], [-45.0, 45.0]]);
+        lim(&mut c, &format!("Shin.{side}"), [[0.0, 150.0], [-5.0, 5.0], [-5.0, 5.0]]);
+        lim(&mut c, &format!("Foot.{side}"), [[-40.0, 50.0], [-20.0, 20.0], [-30.0, 30.0]]);
+    }
+    lim(&mut c, "LowerArm.L", [[-60.0, 60.0], [-90.0, 30.0], [-150.0, 0.0]]);
+    lim(&mut c, "LowerArm.R", [[-60.0, 60.0], [-30.0, 90.0], [0.0, 150.0]]);
     c
 }
 

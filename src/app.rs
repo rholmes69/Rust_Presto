@@ -3,6 +3,7 @@
 
 use crate::anim::Interp;
 use crate::camera::{ray_plane, Camera, View};
+use crate::ik;
 use crate::io;
 use crate::prims::{part_mesh, PartShape};
 use crate::render::{DrawItem, FrameData, Renderer};
@@ -31,6 +32,8 @@ enum Drag {
     Rotate { channel: usize, axis: Vec3, center: Pos2, last: f32 },
     /// Sliding the character root along the floor.
     MoveRoot { plane_z: f32, start_hit: Vec3, start: [f32; 2] },
+    /// Dragging a hand or foot; the limb above follows (IK).
+    Ik { plane_p: Vec3, plane_n: Vec3 },
 }
 
 const RING_COLORS: [Color32; 3] = [
@@ -54,6 +57,7 @@ const KEY_YELLOW: Color32 = Color32::from_rgb(240, 190, 40);
 const HELP: &str = "Mouse (viewport)
   Left click a body part: select its bone
   Drag a coloured ring: rotate the bone (X red, Y green, Z blue)
+  Drag the purple square on a hand or foot: the limb reaches (IK)
   Drag the selected root bone's body: slide the character
   Right drag: orbit   Shift+Right / Middle: pan   Wheel: zoom
 Keys
@@ -258,11 +262,66 @@ impl App {
         let (f, auto) = (self.frame.round(), self.auto_key);
         if let Some(b) = self.bone_mut(s) {
             b.pose[ch] = v;
+            if (3..6).contains(&ch) {
+                b.clamp_rotation();
+            }
+            let v = b.pose[ch];
             if auto || b.curves[ch].key_at(f).is_some() {
                 b.curves[ch].set_key(f, v);
             }
         }
         self.dirty = true;
+        if s.bone == 0 && ch < 6 {
+            self.solve_pins(s.ch);
+        }
+    }
+
+    /// Record the rotate channels of a bone like a manual edit (keys when Auto key is on or already keyed).
+    fn commit_rotation(&mut self, s: Sel) {
+        if let Some(r) = self.bone(s).map(|b| b.rotation()) {
+            for k in 0..3 {
+                self.set_channel(s, 3 + k, r[k]);
+            }
+        }
+    }
+
+    /// Move a hand or foot to `target`; the two bones above it turn to reach (IK).
+    fn ik_to(&mut self, s: Sel, target: Vec3) {
+        let Some(ch) = self.scene.characters.get_mut(s.ch) else { return };
+        let Some((a, b)) = ik::chain(ch, s.bone) else { return };
+        let pole = ik::default_pole(ch, s.bone);
+        ik::solve(ch, s.bone, target, pole);
+        self.commit_rotation(Sel { ch: s.ch, bone: a });
+        self.commit_rotation(Sel { ch: s.ch, bone: b });
+    }
+
+    /// Keep pinned hands and feet where they were pinned after the body moved.
+    fn solve_pins(&mut self, ci: usize) {
+        let pins: Vec<(usize, Vec3)> = match self.scene.characters.get(ci) {
+            Some(c) => c.bones.iter().enumerate().filter_map(|(i, b)| b.pin.map(|p| (i, p))).collect(),
+            None => return,
+        };
+        let (f, auto) = (self.frame.round(), self.auto_key);
+        for (bone, p) in pins {
+            let ch = &mut self.scene.characters[ci];
+            let Some((a, b)) = ik::chain(ch, bone) else { continue };
+            let pole = ik::default_pole(ch, bone);
+            ik::solve(ch, bone, p, pole);
+            for j in [a, b] {
+                let bn = &mut ch.bones[j];
+                for k in 3..6 {
+                    let v = bn.pose[k];
+                    if auto || bn.curves[k].key_at(f).is_some() {
+                        bn.curves[k].set_key(f, v);
+                    }
+                }
+            }
+        }
+    }
+
+    fn joint_screen(&self, s: Sel, view: &View) -> Option<Pos2> {
+        let ch = self.scene.characters.get(s.ch)?;
+        view.project(ch.world_matrices().get(s.bone)?.w_axis.truncate())
     }
 
     fn scene_bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -512,9 +571,16 @@ impl App {
         let view = self.cam.view(rect);
 
         // start a pose drag
+        let ik_handle = self.sel.filter(|s| self.scene.characters.get(s.ch).is_some_and(|c| ik::chain(c, s.bone).is_some()));
         if resp.drag_started_by(PointerButton::Primary) {
             if let Some(o) = press {
-                if let Some(k) = self.ring_hit(&view, o) {
+                let on_handle = ik_handle.and_then(|s| self.joint_screen(s, &view)).is_some_and(|j| j.distance(o) < 10.0);
+                if on_handle {
+                    let s = ik_handle.unwrap();
+                    let p = self.scene.characters[s.ch].world_matrices()[s.bone].w_axis.truncate();
+                    self.checkpoint();
+                    self.drag = Drag::Ik { plane_p: p, plane_n: (self.cam.target - self.cam.eye()).normalize_or(Vec3::Y) };
+                } else if let Some(k) = self.ring_hit(&view, o) {
                     let (axes, c) = self.ring_axes(self.sel.unwrap()).unwrap();
                     if let Some(cp) = view.project(c) {
                         self.checkpoint();
@@ -575,6 +641,14 @@ impl App {
                             let (sx, sy) = (start[0] + hit.x - start_hit.x, start[1] + hit.y - start_hit.y);
                             self.set_channel(s, 0, sx);
                             self.set_channel(s, 1, sy);
+                        }
+                    }
+                }
+                Drag::Ik { plane_p, plane_n } => {
+                    if let (Some(p), Some(s)) = (pos, self.sel) {
+                        let (ro, rd) = view.ray(p);
+                        if let Some(hit) = ray_plane(ro, rd, plane_p, plane_n).or_else(|| ray_plane(ro, rd, plane_p, -plane_n)) {
+                            self.ik_to(s, hit);
                         }
                     }
                 }
@@ -647,6 +721,26 @@ impl App {
                 }
                 let sel = self.sel == Some(Sel { ch: ci, bone: bi });
                 painter.circle_filled(j, if sel { 5.0 } else { 2.5 }, if sel { Color32::from_rgb(255, 120, 0) } else { col });
+            }
+        }
+        // pins, and the IK handle on a selected hand or foot
+        for ch in self.scene.characters.iter().filter(|c| c.visible) {
+            for b in &ch.bones {
+                if let Some(pp) = b.pin.and_then(|p| view.project(p)) {
+                    painter.add(egui::Shape::convex_polygon(vec![pp, pp + vec2(-6.0, -12.0), pp + vec2(6.0, -12.0)], Color32::from_rgb(220, 40, 60), Stroke::new(1.0_f32, Color32::WHITE)));
+                }
+            }
+        }
+        if let Some(s) = self.sel {
+            if self.scene.characters.get(s.ch).is_some_and(|c| ik::chain(c, s.bone).is_some()) {
+                if let Some(j) = self.joint_screen(s, view) {
+                    let r = Rect::from_center_size(j, vec2(11.0, 11.0));
+                    painter.rect_filled(r, 2.0, Color32::from_rgb(200, 50, 200));
+                    painter.rect_stroke(r, 2.0, Stroke::new(1.5_f32, Color32::WHITE), egui::StrokeKind::Outside);
+                    if matches!(self.drag, Drag::None) {
+                        painter.text(j + vec2(10.0, 8.0), Align2::LEFT_TOP, "drag: IK", FontId::proportional(11.0), Color32::from_rgb(150, 30, 150));
+                    }
+                }
             }
         }
         // rotation rings
@@ -905,6 +999,34 @@ impl App {
                 }
             });
             ui.checkbox(&mut self.auto_key, "Auto key (record every change)");
+            // joint limits
+            let mut lim_on = b.limits.is_some();
+            if ui.checkbox(&mut lim_on, "Joint limits").on_hover_text("Keep the rotations of this joint inside a range").changed() {
+                b.limits = if lim_on { Some([[-90.0, 90.0]; 3]) } else { None };
+                changed = true;
+            }
+            if let Some(l) = &mut b.limits {
+                egui::Grid::new("limits").num_columns(3).spacing(vec2(6.0, 2.0)).show(ui, |ui| {
+                    for (k, axis) in ["Rotate X", "Rotate Y", "Rotate Z"].iter().enumerate() {
+                        ui.label(*axis);
+                        changed |= ui.add(egui::DragValue::new(&mut l[k][0]).range(-360.0..=360.0).prefix("min ").suffix("°")).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut l[k][1]).range(-360.0..=360.0).prefix("max ").suffix("°")).changed();
+                        ui.end_row();
+                    }
+                });
+            }
+            let is_limb_end = b.parent.is_some_and(|p| ch_bones_parent(&before, s, p));
+            if is_limb_end {
+                ui.horizontal(|ui| {
+                    if b.pin.is_some() {
+                        if ui.button("Unpin").on_hover_text("Let this hand or foot move with the body again").clicked() {
+                            action = Some("unpin");
+                        }
+                    } else if ui.button("Pin here").on_hover_text("Keep this hand or foot on its spot while the body moves (IK)").clicked() {
+                        action = Some("pin");
+                    }
+                });
+            }
             ui.add_space(8.0);
             ui.separator();
             ui.strong("Body part");
@@ -993,6 +1115,20 @@ impl App {
                 }
             }
             Some("child") => self.add_child_bone(),
+            Some("pin") => {
+                self.checkpoint();
+                let p = self.scene.characters[s.ch].world_matrices()[s.bone].w_axis.truncate();
+                if let Some(b) = self.bone_mut(s) {
+                    b.pin = Some(p);
+                }
+                self.status = "Pinned: drag the hips and this limb stays on its spot".into();
+            }
+            Some("unpin") => {
+                self.checkpoint();
+                if let Some(b) = self.bone_mut(s) {
+                    b.pin = None;
+                }
+            }
             Some("delete") => {
                 self.checkpoint();
                 let parent = self.bone(s).and_then(|b| b.parent).unwrap_or(0);
@@ -1274,6 +1410,11 @@ impl App {
             });
         });
     }
+}
+
+/// Whether the bone's parent has a parent too (so the bone ends a two-bone limb).
+fn ch_bones_parent(scene: &Scene, s: Sel, parent: usize) -> bool {
+    scene.characters.get(s.ch).and_then(|c| c.bones.get(parent)).is_some_and(|p| p.parent.is_some())
 }
 
 fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
