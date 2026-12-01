@@ -122,17 +122,7 @@ character's LEFT is +X. Time is in frames (24 fps unless the scene says otherwis
 RIG: each character is a tree of bones. Every bone has 9 channels: tx ty tz (move, cm), rx ry rz (rotate, degrees),
 sx sy sz (scale, 1 = normal). Rotations are relative to the parent bone. Only the root (Hips) usually moves.
 
-POSE GUIDE for Pip (rest pose = T-pose, arms straight out to the sides):
-- UpperArm.L / UpperArm.R  ry = raise/lower: arms down by the sides = L 70, R -70; straight up = L -80, R 80.
-  rz = aim horizontally: 0 = out to the side, forward = L -90 / R 90, backward = L 60 / R -60.
-- LowerArm.L / LowerArm.R  rz bends the elbow forward: L -90 / R 90 (0 = straight). ry bends it up: L -60 / R 60.
-- Thigh.L / Thigh.R  rx swings the leg: forward = negative (-40 = step), back = positive. rz turns the leg out.
-- Shin.L / Shin.R  rx = knee bend, positive (0 straight, 90 = sitting). Foot rx tips the toes (negative = toes up).
-- Spine / Chest  rx = bend forward (positive) or back (negative); rz = twist; ry = lean sideways.
-- Neck / Head  rx = nod down (positive) / look up (negative); rz = turn (positive = to the character's left);
-  ry = tilt the head sideways.
-- Hips (root)  tx/ty/tz = move the whole character (tz -10 = crouch, tz 20 = jump); rz = turn the whole body
-  (positive = to its left). Characters other than Pip: read their bones from CURRENT SCENE.
+{guide}
 
 COMMANDS (one JSON object each, "action" plus only the fields it needs):
 - add_character: template (pip | lamp | ball | "pip waving" | "bouncing ball"), name, position [x, y].
@@ -153,9 +143,23 @@ Animate with clear poses ("key poses") a few frames apart and hold important pos
 bone and character names from CURRENT SCENE. After animating, set_range to cover the keys and add {{"action":"play"}}.
 
 CURRENT SCENE:
-{scene}"##
+{scene}"##,
+        guide = POSE_GUIDE
     )
 }
+
+/// How Pip's joints turn: shared by the Copilot and the pictures-to-poses planner.
+pub const POSE_GUIDE: &str = r##"POSE GUIDE for Pip (rest pose = T-pose, arms straight out to the sides):
+- UpperArm.L / UpperArm.R  ry = raise/lower: arms down by the sides = L 70, R -70; straight up = L -80, R 80.
+  rz = aim horizontally: 0 = out to the side, forward = L -90 / R 90, backward = L 60 / R -60.
+- LowerArm.L / LowerArm.R  rz bends the elbow forward: L -90 / R 90 (0 = straight). ry bends it up: L -60 / R 60.
+- Thigh.L / Thigh.R  rx swings the leg: forward = negative (-40 = step), back = positive. rz turns the leg out.
+- Shin.L / Shin.R  rx = knee bend, positive (0 straight, 90 = sitting). Foot rx tips the toes (negative = toes up).
+- Spine / Chest  rx = bend forward (positive) or back (negative); rz = twist; ry = lean sideways.
+- Neck / Head  rx = nod down (positive) / look up (negative); rz = turn (positive = to the character's left);
+  ry = tilt the head sideways.
+- Hips (root)  tx/ty/tz = move the whole character (tz -10 = crouch, tz 20 = jump); rz = turn the whole body
+  (positive = to its left). Characters other than Pip: read their bones from CURRENT SCENE."##;
 
 pub const EXAMPLE2_REQUEST: &str = "Pip nods his head twice";
 pub const EXAMPLE2_ANSWER: &str = r#"{"reply":"Pip nods twice.","commands":[{"action":"animate","target":"Pip","bone":"Head","channel":"rx","keys":[[1,0],[6,20],[12,0],[18,20],[24,0]]},{"action":"play"}]}"#;
